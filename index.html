@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LocalRecognition</title>
+  <style>
+    :root { --bg: #f4f6fb; --card: #ffffff; --text: #1b2233; --muted: #6b7690; --accent: #f5c400; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 1.5rem; }
+    header { text-align: center; margin-bottom: 1rem; }
+    h1 { margin: 0; font-size: 2rem; letter-spacing: .5px; }
+    .tagline { color: var(--muted); margin-top: .25rem; }
+    .badge { display: inline-block; margin-top: .6rem; padding: .25rem .7rem; border-radius: 999px; background: #dff5e8; color: #1c7a47; font-size: .8rem; }
+    main { max-width: 1000px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 1.25rem; align-items: start; }
+    @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border-radius: 16px; padding: 1rem; box-shadow: 0 4px 20px rgba(20,30,60,.08); }
+    .card h2 { margin: 0 0 .75rem; font-size: 1rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 1px; }
+    #wrap { position: relative; }
+    video, canvas { width: 100%; border-radius: 12px; display: block; }
+    video { background: #000; }
+    canvas { position: absolute; top: 0; left: 0; height: 100%; background: transparent; }
+    #result { margin-top: 1rem; font-size: 2rem; font-weight: bold; min-height: 2.6rem; text-align: center; }
+    #detail { color: var(--muted); text-align: center; min-height: 1.4rem; }
+    #rpsOut { margin-top: .75rem; font-size: 1.25rem; text-align: center; min-height: 1.6rem; }
+    .yes { color: #b8860b; }
+    .no { color: var(--muted); }
+    .side { display: flex; flex-direction: column; gap: 1.25rem; }
+    .row { display: flex; flex-wrap: wrap; gap: .5rem; }
+    input { flex: 1 1 100%; padding: .6rem .8rem; border-radius: 10px; border: 1px solid #d3d9e8; background: #fff; color: var(--text); font-size: 1rem; }
+    button { flex: 1 1 auto; padding: .6rem .9rem; border-radius: 10px; border: none; background: #e6eaf5; color: var(--text); font-size: .95rem; cursor: pointer; transition: background .15s, transform .05s; }
+    button:hover:not(:disabled) { background: #d6dcee; }
+    button:active:not(:disabled) { transform: scale(.97); }
+    button:disabled { opacity: .5; cursor: default; }
+    button.primary { background: var(--accent); color: #1a1a1a; font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: #ffd633; }
+    .hint { color: var(--muted); font-size: .85rem; margin: .6rem 0 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>LocalRecognition</h1>
+    <div class="tagline">Faces, fruit, hands and gestures, recognized live by small AI models</div>
+    <span class="badge">🔒 100% on-device: no video leaves your computer</span>
+  </header>
+  <main>
+    <section class="card">
+      <div id="wrap"><video id="cam" autoplay playsinline muted></video><canvas id="overlay"></canvas></div>
+      <div id="result">Loading models…</div>
+      <div id="detail"></div>
+      <select id="camera" title="Choose camera" style="margin-top:.6rem;width:100%;padding:.4rem"></select>
+      <div class="row" style="margin-top:.5rem"><button id="calibrate">📏 Calibrate distance</button><button id="trap">📐 Set up speed trap</button></div>
+      <div id="rpsOut"></div>
+    </section>
+    <aside class="side">
+      <div class="card">
+        <h2>👤 Faces</h2>
+        <div class="row">
+          <input id="name" placeholder="Your name" />
+          <button id="remember" class="primary">Remember my face</button>
+          <button id="forget">Forget all</button>
+        </div>
+        <p class="hint">Look at the camera, type your name and click Remember. It will greet you by name.</p>
+      </div>
+      <div class="card">
+        <h2>🎮 Play</h2>
+        <div class="row">
+          <button id="voice">🔇 Voice off</button>
+          <button id="rps" class="primary">✊✋✌️ Rock-paper-scissors</button>
+        </div>
+        <p class="hint">Turn voice on to hear greetings and gesture reactions. Try 👍 ✌️ ✊ and show a banana!</p>
+      </div>
+    </aside>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+  <script>
+    const THRESHOLD = 0.3; // minimum confidence for object boxes
+    const FRUIT_THRESHOLD = 0.25; // minimum confidence for whole-frame fruit names
+    const COCO_FRUIT = ['banana', 'apple', 'orange'];
+    const VEHICLES = ['car', 'truck', 'bus', 'motorcycle', 'bicycle'];
+    const FRUIT_EMOJI = { banana: '🍌', apple: '🍎', 'granny smith': '🍏', orange: '🍊', strawberry: '🍓', lemon: '🍋', pineapple: '🍍', pomegranate: '🍎', fig: '🫐', jackfruit: '🍈', 'custard apple': '🍈', pear: '🍐', päron: '🍐', grapes: '🍇', mango: '🥭', kiwi: '🥝' };
+    const IMAGENET_FRUIT = ['banana', 'strawberry', 'lemon', 'orange', 'pineapple', 'pomegranate', 'fig', 'jackfruit', 'custard apple', 'granny smith'];
+    const FACE_MATCH = 0.5; // max face distance to count as the same person (lower = stricter)
+    const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model';
+    const video = document.getElementById('cam');
+    const result = document.getElementById('result');
+    const detail = document.getElementById('detail');
+
+    const canvas = document.getElementById('overlay');
+    const ctx = canvas.getContext('2d');
+
+    // Saved faces: [{ name, descriptor: number[] }], kept only in this browser
+    let known = JSON.parse(localStorage.getItem('knownFaces') || '[]');
+    let lastDescriptor = null;
+    let lastFaceWidth = 0;
+
+    // Distance guess: distance = real size x focal length / size in pixels.
+    // Real sizes are typical values, so results are rough (about 10-20% off for ordinary objects).
+    const REAL_SIZE = { // metres, and which side of the box to measure
+      face: { m: 0.16, side: 'w' }, person: { m: 1.7, side: 'h' },
+      car: { m: 2.0, side: 'w' }, truck: { m: 2.5, side: 'w' }, bus: { m: 2.5, side: 'w' },
+      motorcycle: { m: 1.2, side: 'w' }, bicycle: { m: 1.2, side: 'w' },
+    };
+    let focalRatio = 0.8; // focal length in pixels divided by video width; replaced by calibration
+    function distMetres(kind, w, h) {
+      const r = REAL_SIZE[kind];
+      if (!r) return null;
+      const px = r.side === 'w' ? w : h;
+      return (r.m * focalRatio * video.videoWidth) / px;
+    }
+    function distText(kind, w, h) {
+      const metres = distMetres(kind, w, h);
+      if (metres === null) return '';
+      return metres > 100 ? ' ~>100 m' : metres >= 10 ? ` ~${Math.round(metres)} m` : ` ~${metres.toFixed(1)} m`;
+    }
+
+    // Vehicle tracking: each detection is matched to the nearest vehicle from earlier frames, so a car keeps
+    // its identity. That gives a count (each car once) and a speed (how far it moved, in metres, per second).
+    // Metres come from the same size-based distance guess, so speeds are rough.
+    const vehicleTracks = [];
+    let vehicleTotal = 0;
+
+    // Speed trap: two lines across the road and the real distance between them (in metres).
+    // A car's speed is that distance divided by the time between crossing the first and the second line,
+    // which does not depend on the car's size. Every car that crosses a line is counted once.
+    let trap = null; // { a: [x1, y1, x2, y2], b: [...], dist } with coordinates as fractions of the video size
+    let trapDraft = null; // line points clicked so far while setting up
+    const trapCounts = { ab: 0, ba: 0 };
+    const trapLog = []; // last measured speeds in km/h, newest first
+    function trapLine(name) {
+      const [x1, y1, x2, y2] = trap[name];
+      const W = video.videoWidth, H = video.videoHeight;
+      return [{ x: x1 * W, y: y1 * H }, { x: x2 * W, y: y2 * H }];
+    }
+    // Where along p0->p1 (0 to 1) the movement crosses the segment q0->q1, or null if it doesn't
+    function crossFraction(p0, p1, q0, q1) {
+      const r = { x: p1.x - p0.x, y: p1.y - p0.y }, s = { x: q1.x - q0.x, y: q1.y - q0.y };
+      const den = r.x * s.y - r.y * s.x;
+      if (!den) return null;
+      const qp = { x: q0.x - p0.x, y: q0.y - p0.y };
+      const f = (qp.x * s.y - qp.y * s.x) / den;
+      const u = (qp.x * r.y - qp.y * r.x) / den;
+      return f >= 0 && f <= 1 && u >= 0 && u <= 1 ? f : null;
+    }
+    function checkTrapCrossings(track, p0, p1, t1) {
+      const hits = [];
+      for (const name of ['a', 'b']) {
+        if (track.cross[name] !== undefined) continue;
+        const [q0, q1] = trapLine(name);
+        const f = crossFraction(p0, p1, q0, q1);
+        if (f !== null) hits.push({ name, f });
+      }
+      hits.sort((m, n) => m.f - n.f); // if one step crosses both lines, the nearer one was crossed first
+      for (const { name, f } of hits) {
+        track.cross[name] = p0.t + f * (t1 - p0.t); // interpolated, so frame rate matters less
+        track.order.push(name);
+      }
+      if (!track.trapCounted && track.order.length) {
+        track.trapCounted = true;
+        trapCounts[track.order[0] === 'a' ? 'ab' : 'ba']++;
+      }
+      if (track.order.length === 2 && track.trapKmh === undefined) {
+        const seconds = Math.abs(track.cross.b - track.cross.a) / 1000;
+        if (seconds > 0.05) {
+          track.trapKmh = (trap.dist / seconds) * 3.6;
+          trapLog.unshift(Math.round(track.trapKmh));
+          trapLog.length = Math.min(trapLog.length, 5);
+        }
+      }
+    }
+    const MAX_MISSING_MS = 2000; // a vehicle not seen for this long is gone
+    const MIN_HITS_TO_COUNT = 3; // must be seen this many times, so a flicker isn't counted as a car
+    const SPEED_WINDOW_MS = 2000; // speed is measured over the last two seconds
+    const MIN_SPEED_SPAN_MS = 800; // ...but needs at least this much history
+    const STOPPED_KMH = 5; // below this the vehicle is called stopped (box jitter alone causes a few km/h)
+    function trackVehicles(dets, now) {
+      for (const d of dets) {
+        const [x, y, w, h] = d.bbox;
+        const cx = x + w / 2, cy = y + h / 2;
+        let best = null, bestDist = Infinity;
+        for (const t of vehicleTracks) {
+          const dd = Math.hypot(t.cx - cx, t.cy - cy);
+          if (dd < Math.max(w, t.w) * 1.5 && dd < bestDist) { best = t; bestDist = dd; }
+        }
+        if (!best) {
+          best = { cls: d.class, cx, cy, by: y + h, w, hits: 0, lastT: 0, lastSeen: now, hist: [], kmh: null, counted: false, cross: {}, order: [] };
+          vehicleTracks.push(best);
+        }
+        d.track = best;
+        if (d.t <= best.lastT) continue; // zoomed results are reused for several frames; use each only once
+        // The bottom middle of the box is where the car touches the road, which is what the trap lines mark
+        const prev = best.lastT ? { x: best.cx, y: best.by, t: best.lastT } : null;
+        Object.assign(best, { cx, cy, by: y + h, w, lastT: d.t, lastSeen: now });
+        if (prev && trap) checkTrapCrossings(best, prev, { x: cx, y: y + h }, d.t);
+        best.hits++;
+        best.hist.push({ t: d.t, cx, w, dist: distMetres(d.class, w, h) });
+        best.hist = best.hist.filter(p => d.t - p.t <= SPEED_WINDOW_MS);
+        if (!best.counted && best.hits >= MIN_HITS_TO_COUNT) { best.counted = true; vehicleTotal++; }
+        const first = best.hist[0];
+        const dt = (d.t - first.t) / 1000;
+        if (dt * 1000 >= MIN_SPEED_SPAN_MS) {
+          const avgW = best.hist.reduce((s, p) => s + p.w, 0) / best.hist.length;
+          const sideways = Math.abs(cx - first.cx) * (REAL_SIZE[d.class].m / avgW) / dt; // metres per second across the picture
+          const towards = Math.abs(best.hist[best.hist.length - 1].dist - first.dist) / dt; // metres per second toward or away
+          const kmh = Math.hypot(sideways, towards) * 3.6;
+          if (kmh < 250) best.kmh = best.kmh === null ? kmh : best.kmh * 0.6 + kmh * 0.4; // smoothing
+        }
+      }
+      for (let i = vehicleTracks.length - 1; i >= 0; i--) {
+        if (now - vehicleTracks[i].lastSeen > MAX_MISSING_MS) vehicleTracks.splice(i, 1);
+      }
+    }
+    function speedText(d) {
+      const t = d.track;
+      if (!t) return '';
+      if (trap) {
+        if (t.trapKmh !== undefined) return ` · ${Math.round(t.trapKmh)} km/h`;
+        return t.order.length ? ' · measuring…' : '';
+      }
+      const kmh = t.kmh;
+      if (kmh === null || kmh === undefined) return '';
+      return kmh < STOPPED_KMH ? ' · stopped' : ` · ${Math.round(kmh)} km/h`;
+    }
+    const faceOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.6 });
+
+    document.getElementById('remember').onclick = async (e) => {
+      const name = document.getElementById('name').value.trim();
+      if (!name) return alert('Type your name first');
+      if (!lastDescriptor) return alert('No face visible right now');
+      // Take several samples a moment apart so small head movements are covered
+      const btn = e.target;
+      btn.disabled = true;
+      for (let i = 1; i <= 5; i++) {
+        btn.textContent = `Saving ${i}/5… move your head slightly`;
+        if (lastDescriptor) known.push({ name, descriptor: Array.from(lastDescriptor) });
+        await new Promise(r => setTimeout(r, 500));
+      }
+      localStorage.setItem('knownFaces', JSON.stringify(known));
+      btn.textContent = 'Remember my face';
+      btn.disabled = false;
+    };
+    document.getElementById('forget').onclick = () => {
+      known = [];
+      localStorage.removeItem('knownFaces');
+    };
+
+    // Speaks a phrase the first time something appears, and again only after it has been gone a while
+    let voiceOn = false;
+
+    // Browsers default to a robotic voice; prefer natural/enhanced English voices when installed
+    function bestVoice() {
+      const en = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+      const prefer = [/natural|neural|premium|enhanced/i, /google us english/i, /samantha|ava|allison|karen|daniel/i];
+      for (const re of prefer) {
+        const v = en.find(v => re.test(v.name));
+        if (v) return v;
+      }
+      return en[0] || null;
+    }
+    function say(text, cancel = false) {
+      if (cancel) speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'en-US';
+      u.rate = 0.95;
+      const v = bestVoice();
+      if (v) u.voice = v;
+      speechSynthesis.speak(u);
+    }
+    speechSynthesis.onvoiceschanged = () => {};
+    const lastSeen = new Map();
+    const GONE_AFTER_MS = 8000;
+    function announce(names, fruits, gestures = []) {
+      const now = Date.now();
+      const items = [
+        ...[...names].map(n => ({ key: 'p:' + n, say: `Hello ${n}!` })),
+        ...[...fruits].map(f => ({ key: 'f:' + f, say: `${f}!` })),
+        ...[...gestures].map(g => ({ key: 'g:' + g, say: GESTURES[g].say })),
+      ];
+      for (const { key, say: phrase } of items) {
+        const prev = lastSeen.get(key);
+        lastSeen.set(key, now);
+        if (voiceOn && (!prev || now - prev > GONE_AFTER_MS)) {
+          say(phrase);
+        }
+      }
+    }
+    document.getElementById('voice').onclick = (e) => {
+      voiceOn = !voiceOn;
+      e.target.textContent = voiceOn ? '🔊 Voice on' : '🔇 Voice off';
+      if (voiceOn) say('Voice on');
+    };
+
+    // Intersection over union of two boxes {x, y, w, h}; 1 means identical, 0 means no overlap
+    const FACE_AS_HAND_IOU = 0.35;
+    const HOLDING_COVERAGE = 0.3; // share of the hand's box covered by an object before we call it "holding"
+    function handBox(hand) {
+      const xs = hand.map(p => p.x * video.videoWidth);
+      const ys = hand.map(p => p.y * video.videoHeight);
+      const x = Math.min(...xs), y = Math.min(...ys);
+      return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    }
+    // Share of box a that lies inside box b (b uses width/height)
+    function coverage(a, b) {
+      const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.width) - Math.max(a.x, b.x));
+      const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.height) - Math.max(a.y, b.y));
+      return (ix * iy) / (a.w * a.h || 1);
+    }
+    function boxOverlap(a, b) {
+      const bb = { x: b.x, y: b.y, w: b.width, h: b.height };
+      const ix = Math.max(0, Math.min(a.x + a.w, bb.x + bb.w) - Math.max(a.x, bb.x));
+      const iy = Math.max(0, Math.min(a.y + a.h, bb.y + bb.h) - Math.max(a.y, bb.y));
+      const inter = ix * iy;
+      return inter / (a.w * a.h + bb.w * bb.h - inter || 1);
+    }
+
+    // Rock-paper-scissors: countdown, then read the player's hand a few times and take the most common move
+    let latestUp = null; // finger states of the first hand in view, updated every frame
+    const MOVES = { rock: '✊', paper: '✋', scissors: '✌️' };
+    const BEATS = { rock: 'scissors', paper: 'rock', scissors: 'paper' };
+    const score = { you: 0, computer: 0, ties: 0 };
+    const rpsBtn = document.getElementById('rps');
+    const rpsOut = document.getElementById('rpsOut');
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const speak = (t) => say(t, true);
+
+    function rpsMove(up) {
+      if (!up) return null;
+      const [, index, middle, ring, pinky] = up;
+      const fingersUp = [index, middle, ring, pinky].filter(Boolean).length;
+      if (fingersUp === 0) return 'rock';
+      if (fingersUp >= 3) return 'paper';
+      if (index && middle && !ring && !pinky) return 'scissors';
+      return null;
+    }
+
+    rpsBtn.onclick = async () => {
+      rpsBtn.disabled = true;
+      speak('Rock, paper, scissors, shoot!');
+      for (const n of ['3…', '2…', '1…']) {
+        rpsOut.textContent = n;
+        await sleep(700);
+      }
+      rpsOut.textContent = 'SHOOT!';
+      await sleep(300);
+
+      const votes = {};
+      for (let i = 0; i < 8; i++) {
+        const m = rpsMove(latestUp);
+        if (m) votes[m] = (votes[m] || 0) + 1;
+        await sleep(100);
+      }
+      const you = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0];
+      let msg;
+      if (!you) {
+        msg = "I couldn't see your hand. Try again!";
+      } else {
+        const moves = Object.keys(MOVES);
+        const pc = moves[Math.floor(Math.random() * moves.length)];
+        let verdict;
+        if (you === pc) { verdict = "It's a tie!"; score.ties++; }
+        else if (BEATS[you] === pc) { verdict = 'You win!'; score.you++; }
+        else { verdict = 'Computer wins!'; score.computer++; }
+        msg = `You ${MOVES[you]} vs Computer ${MOVES[pc]} — ${verdict}  (You ${score.you} · Computer ${score.computer} · Ties ${score.ties})`;
+        speak(verdict);
+      }
+      rpsOut.textContent = msg;
+      rpsBtn.disabled = false;
+    };
+
+    // Talking detector: a mouth that keeps changing opening over the last second is talking.
+    // A mouth held open (yawn) or closed barely changes, so it doesn't count.
+    const TALK_WINDOW_MS = 1000;
+    const TALK_CHANGE = 0.03; // average change in mouth-opening ratio between frames
+    let mouthTracks = []; // one per face: { cx, cy, last, hist: [{ t, open }] }
+    function isTalking(face, now) {
+      const p = face.landmarks.positions;
+      const d = (a, b) => Math.hypot(p[a].x - p[b].x, p[a].y - p[b].y);
+      const open = d(62, 66) / (d(48, 54) || 1); // inner-lip gap relative to mouth width
+      const { x, y, width, height } = face.detection.box;
+      const cx = x + width / 2, cy = y + height / 2;
+      let track = mouthTracks.find(t => Math.hypot(t.cx - cx, t.cy - cy) < width);
+      if (!track) { track = { hist: [] }; mouthTracks.push(track); }
+      Object.assign(track, { cx, cy, last: now });
+      track.hist.push({ t: now, open });
+      track.hist = track.hist.filter(h => now - h.t <= TALK_WINDOW_MS);
+      if (track.hist.length < 5) return false;
+      let change = 0;
+      for (let i = 1; i < track.hist.length; i++) change += Math.abs(track.hist[i].open - track.hist[i - 1].open);
+      return change / (track.hist.length - 1) > TALK_CHANGE;
+    }
+
+    function whoIs(descriptor) {
+      let best = { name: 'Unknown', dist: Infinity };
+      for (const k of known) {
+        const d = faceapi.euclideanDistance(descriptor, k.descriptor);
+        if (d < best.dist) best = { name: k.name, dist: d };
+      }
+      return { name: best.dist <= FACE_MATCH ? best.name : 'Unknown', dist: best.dist };
+    }
+
+    // Which fingers are up, as [thumb, index, middle, ring, pinky].
+    // A finger is up when its tip is farther from the wrist than its middle joint.
+    // The thumb is compared against the base of the pinky instead. Distances are in pixels.
+    function fingerStates(lm) {
+      const d = (a, b) => Math.hypot((a.x - b.x) * video.videoWidth, (a.y - b.y) * video.videoHeight);
+      const up = [d(lm[4], lm[17]) > d(lm[3], lm[17]) * 1.1];
+      for (const [tip, joint] of [[8, 6], [12, 10], [16, 14], [20, 18]]) {
+        up.push(d(lm[tip], lm[0]) > d(lm[joint], lm[0]) * 1.1);
+      }
+      return up;
+    }
+
+    function recognizeGesture(lm, up) {
+      const [thumb, index, middle, ring, pinky] = up;
+      if (!thumb && !index && !middle && !ring && !pinky) return 'fist';
+      if (middle && !index && !ring && !pinky) return 'rude';
+      if (index && middle && !ring && !pinky) return 'peace';
+      // Thumbs-up: only the thumb is out, and its tip is above the wrist in the picture
+      if (thumb && !index && !middle && !ring && !pinky && lm[4].y < lm[0].y) return 'thumbsup';
+      return null;
+    }
+    const GESTURES = {
+      thumbsup: { emoji: '👍', say: 'Nice!' },
+      peace: { emoji: '✌️', say: 'Peace!' },
+      fist: { emoji: '✊', say: 'Power!' },
+      rude: { emoji: '🖕', say: 'Fuck you too!' },
+    };
+    // A gesture must hold for a few frames in a row before it counts, to avoid flicker
+    const gestureStreak = {};
+    const GESTURE_FRAMES = 3;
+
+    async function main() {
+      const { HandLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+      const handLandmarker = await HandLandmarker.createFromOptions(
+        await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'),
+        {
+          baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task' },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.7,
+          minHandPresenceConfidence: 0.7,
+          minTrackingConfidence: 0.7,
+        },
+      );
+      const model = await cocoSsd.load({ base: 'mobilenet_v2' });
+      let yolo = null;
+      result.textContent = 'Loading vehicle model…';
+      try {
+        const { AutoModel, AutoProcessor, RawImage } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1');
+        yolo = {
+          model: await AutoModel.from_pretrained('onnx-community/yolov10n', { dtype: 'fp32' }),
+          processor: await AutoProcessor.from_pretrained('onnx-community/yolov10n'),
+          RawImage,
+        };
+      } catch (e) {
+        console.warn('YOLO could not load, using COCO-SSD for vehicles:', e);
+      }
+      const fruitModel = await mobilenet.load({ version: 2, alpha: 1.0 });
+      let frame = 0;
+      let lastFruit = [];
+      await Promise.all([
+        faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+      ]);
+      const camSelect = document.getElementById('camera');
+      async function openCamera(deviceId) {
+        if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+        video.srcObject = await navigator.mediaDevices.getUserMedia({
+          video: deviceId ? { deviceId: { exact: deviceId } } : true,
+        });
+        await new Promise(r => (video.onloadedmetadata = r));
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+      }
+      try {
+        await openCamera(localStorage.getItem('cameraId'));
+      } catch (e) {
+        try {
+          await openCamera(null); // the saved camera may be unplugged
+        } catch (e2) {
+          result.textContent = 'Camera access denied';
+          return;
+        }
+      }
+      // Labels such as "Salah's iPhone Camera" only show after permission is granted
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const currentId = video.srcObject.getVideoTracks()[0].getSettings().deviceId;
+      camSelect.innerHTML = cams.map((c, i) => `<option value="${c.deviceId}">${c.label || 'Camera ' + (i + 1)}</option>`).join('');
+      camSelect.value = currentId;
+      const loadFocal = () => {
+        focalRatio = parseFloat(localStorage.getItem('focal:' + camSelect.value)) || 0.8;
+        trap = JSON.parse(localStorage.getItem('trap:' + camSelect.value) || 'null'); // each camera has its own view
+        trapDraft = null;
+        trapBtn.textContent = trap ? '🗑 Clear speed trap' : '📐 Set up speed trap';
+      };
+      const trapBtn = document.getElementById('trap');
+      loadFocal();
+      camSelect.onchange = async () => {
+        localStorage.setItem('cameraId', camSelect.value);
+        try { await openCamera(camSelect.value); loadFocal(); } catch (e) { result.textContent = 'Could not open that camera'; }
+      };
+      // One-time calibration per camera: a face at a known distance gives the camera's focal length
+      const TRAP_STEPS = ['Click the START of line A', 'Click the END of line A', 'Click the START of line B', 'Click the END of line B'];
+      trapBtn.onclick = () => {
+        if (trap) {
+          trap = null;
+          localStorage.removeItem('trap:' + camSelect.value);
+          trapCounts.ab = trapCounts.ba = 0;
+          trapLog.length = 0;
+          trapBtn.textContent = '📐 Set up speed trap';
+          return;
+        }
+        trapDraft = trapDraft ? null : [];
+        trapBtn.textContent = trapDraft ? TRAP_STEPS[0] : '📐 Set up speed trap';
+      };
+      canvas.addEventListener('click', (e) => {
+        if (!trapDraft) return;
+        const rect = canvas.getBoundingClientRect();
+        trapDraft.push([(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height]);
+        if (trapDraft.length < 4) { trapBtn.textContent = TRAP_STEPS[trapDraft.length]; return; }
+        const m = parseFloat(prompt('Real distance between line A and line B, in metres? (measure it on the road)'));
+        if (m > 0) {
+          const [p1, p2, p3, p4] = trapDraft;
+          trap = { a: [...p1, ...p2], b: [...p3, ...p4], dist: m };
+          localStorage.setItem('trap:' + camSelect.value, JSON.stringify(trap));
+          trapCounts.ab = trapCounts.ba = 0;
+          trapLog.length = 0;
+        }
+        trapDraft = null;
+        trapBtn.textContent = trap ? '🗑 Clear speed trap' : '📐 Set up speed trap';
+      });
+      // One-time calibration per camera: a face at a known distance gives the camera's focal length
+      document.getElementById('calibrate').onclick = () => {
+        if (!lastFaceWidth) return alert('Show your face to the camera first');
+        const m = parseFloat(prompt('How far is your face from the camera, in metres? (for example 1)', '1'));
+        if (!(m > 0)) return;
+        focalRatio = (lastFaceWidth * m) / (REAL_SIZE.face.m * video.videoWidth);
+        localStorage.setItem('focal:' + camSelect.value, String(focalRatio));
+      };
+      // Zoomed scans: each tile is 60% of the picture, enlarged to full size so small cars become bigger
+      const TILES = [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]];
+      const TILE = 0.6;
+      const tileCanvas = document.createElement('canvas');
+      const tileResults = TILES.map(() => []);
+      let tileIdx = 0, tileTick = 0;
+      async function detectTile(i) {
+        const W = video.videoWidth, H = video.videoHeight;
+        tileCanvas.width = W;
+        tileCanvas.height = H;
+        const sx = TILES[i][0] * W, sy = TILES[i][1] * H;
+        tileCanvas.getContext('2d').drawImage(video, sx, sy, W * TILE, H * TILE, 0, 0, W, H);
+        const found = yolo ? await yoloDetect(tileCanvas) : await model.detect(tileCanvas);
+        const tileT = performance.now();
+        return found
+          .filter(o => VEHICLES.includes(o.class) && o.score >= THRESHOLD)
+          .map(o => ({ ...o, t: tileT, bbox: [sx + o.bbox[0] * TILE, sy + o.bbox[1] * TILE, o.bbox[2] * TILE, o.bbox[3] * TILE] }));
+      }
+
+      // YOLOv10-nano, a stronger detector for vehicles. If it can't load, COCO-SSD does the job.
+      const YOLO_THRESHOLD = 0.35;
+      const frameCanvas = document.createElement('canvas');
+      async function yoloDetect(source) {
+        const image = yolo.RawImage.fromCanvas(source);
+        const { pixel_values, reshaped_input_sizes } = await yolo.processor(image);
+        const { output0 } = await yolo.model({ images: pixel_values });
+        const [h, w] = reshaped_input_sizes[0];
+        const sx = source.width / w, sy = source.height / h;
+        const out = output0.tolist()[0] // rows of [x1, y1, x2, y2, score, class]
+          .filter(p => p[4] >= YOLO_THRESHOLD)
+          .map(([x1, y1, x2, y2, score, id]) => ({
+            class: yolo.model.config.id2label[id], score, bbox: [x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy],
+          }));
+        pixel_values.dispose();
+        output0.dispose();
+        return out;
+      }
+      // Text on a dark box so it is readable on any video background
+      function drawLabel(text, x, y, color) {
+        ctx.font = 'bold 18px system-ui';
+        const w = ctx.measureText(text).width + 10;
+        const top = Math.max(0, y - 20);
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(x, top, w, 24);
+        ctx.fillStyle = color;
+        ctx.fillText(text, x + 5, top + 18);
+      }
+      function drawTrap() {
+        const W = canvas.width, H = canvas.height;
+        ctx.lineWidth = 3;
+        ctx.font = 'bold 20px system-ui';
+        if (trap) {
+          for (const [name, color] of [['a', '#00c853'], ['b', '#ff1744']]) {
+            const [p, q] = trapLine(name);
+            ctx.strokeStyle = ctx.fillStyle = color;
+            ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+            ctx.fillText(name.toUpperCase() + (name === 'a' ? ` (${trap.dist} m to B)` : ''), p.x + 6, p.y - 8);
+          }
+        }
+        if (trapDraft) {
+          ctx.fillStyle = '#ffd600';
+          for (const [fx, fy] of trapDraft) ctx.fillRect(fx * W - 5, fy * H - 5, 10, 10);
+        }
+      }
+      async function step() {
+        const frameT = performance.now(); // when this picture was taken
+        let objs = (await model.detect(video)).filter(o => o.score >= THRESHOLD);
+        if (yolo) {
+          // YOLO is better at cars, so it replaces COCO-SSD for vehicles; COCO-SSD still handles fruit and the rest
+          frameCanvas.width = video.videoWidth;
+          frameCanvas.height = video.videoHeight;
+          frameCanvas.getContext('2d').drawImage(video, 0, 0);
+          const cars = (await yoloDetect(frameCanvas)).filter(o => VEHICLES.includes(o.class));
+          objs = [...objs.filter(o => !VEHICLES.includes(o.class)), ...cars];
+        }
+
+        // Far-away cars are tiny, so also scan one zoomed-in part of the picture every other frame
+        if (++tileTick % 2 === 0) {
+          tileResults[tileIdx] = await detectTile(tileIdx);
+          tileIdx = (tileIdx + 1) % TILES.length;
+        }
+        const wholeVehicles = objs.filter(o => VEHICLES.includes(o.class));
+        const farVehicles = [];
+        for (const v of tileResults.flat()) {
+          const box = (o) => ({ x: o.bbox[0], y: o.bbox[1], w: o.bbox[2], h: o.bbox[3] });
+          const seen = [...wholeVehicles, ...farVehicles].some(o => boxOverlap(box(v), { x: o.bbox[0], y: o.bbox[1], width: o.bbox[2], height: o.bbox[3] }) > 0.4);
+          if (!seen) farVehicles.push(v);
+        }
+        const vehicleCount = wholeVehicles.length + farVehicles.length;
+        wholeVehicles.forEach(o => { o.t = frameT; });
+        trackVehicles([...wholeVehicles, ...farVehicles], frameT);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawTrap();
+        ctx.lineWidth = 3;
+        ctx.font = '20px system-ui';
+        ctx.strokeStyle = ctx.fillStyle = '#ff7a00';
+        for (const o of farVehicles) {
+          const [x, y, w, h] = o.bbox;
+          ctx.strokeRect(x, y, w, h);
+          drawLabel(`${o.class} ${(o.score * 100).toFixed(0)}%${distText(o.class, w, h)}${speedText(o)}`, x, y, '#ff9a3c');
+        }
+        for (const o of objs) {
+          if (o.class === 'person') {
+            // counted, but not boxed (the face box already marks people); only the distance is shown
+            const [x, y, w, h] = o.bbox;
+            const d = distText('person', w, h);
+            if (d) drawLabel('person' + d, x, y + 24, '#6fb3ff');
+            continue;
+          }
+          const color = COCO_FRUIT.includes(o.class) ? '#f5c400' : o.class === 'person' ? '#2e8bff' : '#ffffff';
+          const [x, y, w, h] = o.bbox;
+          ctx.strokeStyle = color;
+          ctx.strokeRect(x, y, w, h);
+          drawLabel(`${o.class} ${(o.score * 100).toFixed(0)}%${distText(o.class, w, h)}${speedText(o)}`, x, y, color);
+        }
+        const bananas = objs.filter(o => o.class === 'banana').length;
+        const people = objs.filter(o => o.class === 'person').length;
+
+        // COCO-SSD gives boxes for banana/apple/orange; MobileNet names other fruit in the whole frame
+        const fruits = new Set(objs.filter(o => COCO_FRUIT.includes(o.class)).map(o => o.class));
+        if (++frame % 4 === 1) {
+          const preds = await fruitModel.classify(video, 5);
+          lastFruit = preds
+            .filter(p => p.probability >= FRUIT_THRESHOLD)
+            .map(p => IMAGENET_FRUIT.find(f => p.className.toLowerCase().includes(f)))
+            .filter(Boolean);
+        }
+        lastFruit.forEach(f => fruits.add(f));
+
+        const faces = await faceapi.detectAllFaces(video, faceOpts).withFaceLandmarks().withFaceDescriptors();
+        lastDescriptor = faces.length ? faces[0].descriptor : null;
+        lastFaceWidth = faces.length ? faces[0].detection.box.width : 0;
+        ctx.strokeStyle = ctx.fillStyle = '#2ecc71';
+        const names = new Set();
+        const now = performance.now();
+        for (const f of faces) {
+          const { x, y, width, height } = f.detection.box;
+          const { name: who, dist } = whoIs(f.descriptor);
+          if (who !== 'Unknown') names.add(who);
+          ctx.strokeRect(x, y, width, height);
+          const talking = isTalking(f, now);
+          const score = Number.isFinite(dist) ? ` (${dist.toFixed(2)})` : ''; // lower = closer match
+          drawLabel((talking ? `${who} 🗣️ talking` : who) + score + distText('face', width, height), x, y + height + 24, '#4cff9a');
+        }
+        mouthTracks = mouthTracks.filter(t => now - t.last < 1000);
+
+        // Drop "hands" that are really a face: their box overlaps a detected face almost exactly
+        const hands = handLandmarker.detectForVideo(video, performance.now()).landmarks.filter(hand => {
+          return !faces.some(f => boxOverlap(handBox(hand), f.detection.box) > FACE_AS_HAND_IOU);
+        });
+        // A hand covered by a non-person object is holding it, so its fingers say nothing about gestures
+        const holding = hands.map(hand => {
+          const hb = handBox(hand);
+          const obj = objs.find(o => o.class !== 'person' && coverage(hb, { x: o.bbox[0], y: o.bbox[1], width: o.bbox[2], height: o.bbox[3] }) > HOLDING_COVERAGE);
+          return obj ? obj.class : null;
+        });
+        const freeHand = holding.findIndex(h => !h);
+        latestUp = freeHand >= 0 ? fingerStates(hands[freeHand]) : null;
+        let fingers = 0;
+        const gestures = new Set();
+        hands.forEach((hand, i) => {
+          if (holding[i]) {
+            // Holding something: draw nothing for this hand so the object stays the focus
+            delete gestureStreak[i];
+            return;
+          }
+          const up = fingerStates(hand);
+          const n = up.filter(Boolean).length;
+          fingers += n;
+          ctx.fillStyle = '#ff4d8d';
+          for (const p of hand) {
+            ctx.beginPath();
+            ctx.arc(p.x * canvas.width, p.y * canvas.height, 4, 0, 2 * Math.PI);
+            ctx.fill();
+          }
+          ctx.font = 'bold 40px system-ui';
+          ctx.fillText(n, hand[0].x * canvas.width, hand[0].y * canvas.height + 45);
+
+          const g = recognizeGesture(hand, up);
+          const streak = gestureStreak[i] || { g: null, count: 0 };
+          gestureStreak[i] = streak.g === g ? { g, count: streak.count + 1 } : { g, count: 1 };
+          if (g && gestureStreak[i].count >= GESTURE_FRAMES) {
+            gestures.add(g);
+            ctx.font = '80px system-ui';
+            ctx.fillText(GESTURES[g].emoji, hand[9].x * canvas.width - 40, hand[9].y * canvas.height - 40);
+          }
+          ctx.font = '20px system-ui';
+        });
+        for (const i of Object.keys(gestureStreak)) if (i >= hands.length) delete gestureStreak[i];
+
+        announce(names, fruits, gestures);
+        result.textContent = [...fruits].map(f => `${FRUIT_EMOJI[f] || '🍽️'} ${f}`).join('   ');
+        result.className = fruits.size ? 'yes' : 'no';
+        const vehicleText = trap
+          ? `   🚗 Crossed: ${trapCounts.ab + trapCounts.ba} (A→B ${trapCounts.ab}, B→A ${trapCounts.ba})` + (trapLog.length ? `   ⏱ ${trapLog.join(', ')} km/h` : '')
+          : (vehicleCount || vehicleTotal ? `   🚗 Vehicles: ${vehicleCount} now, ${vehicleTotal} counted` : '');
+        detail.textContent = `👤 People: ${people}` + vehicleText + (hands.length ? `   ✋ Fingers: ${fingers}` : '');
+      }
+
+      // One failed frame (for example while the camera is switching) must not stop the loop for good
+      async function loop() {
+        try {
+          if (video.readyState >= 2 && video.videoWidth > 0) await step();
+        } catch (err) {
+          console.warn('Frame skipped:', err);
+        }
+        setTimeout(loop, 100);
+      }
+      loop();
+    }
+    main();
+  </script>
+</body>
+</html>
